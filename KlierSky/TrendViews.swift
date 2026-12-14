@@ -4,7 +4,7 @@ import Charts
 // MARK: 12-hour outlook
 
 extension TrendMetric {
-    var title: String { self == .rain ? "Precipitation" : self == .probability ? "Chance of precipitation" : self == .wind ? "Wind" : "Temperature" }
+    var title: String { self == .rain ? "Precipitation amount" : self == .probability ? "Chance of precipitation" : self == .wind ? "Wind" : "Temperature" }
     var tint: Color { self == .wind ? Sky.wind : self == .temperature ? Sky.warm : Sky.rain }
 }
 
@@ -43,6 +43,8 @@ struct TrendSection: View {
                 chart(points, metric, hours, zone).frame(height: 118)
             }
             SourceNote(text: "Hourly model values · \(model.providerStatus)" + (TrendMetric.isComplete(hours) ? "" : " · Some hours are missing; a gap is not dry weather"))
+            if metric == .rain { SourceNote(text: "Liquid equivalent of rain and snow, not snow depth. A snow chance can be nonzero with no accumulation.") }
+            if metric == .probability { SourceNote(text: "Percent chance of precipitation, not accumulation.") }
             if let nowcast = model.nowcast { NearTermStrip(nowcast: nowcast, zone: zone) }
         }
     }
@@ -64,7 +66,7 @@ struct TrendSection: View {
     }
     private func format(_ value: Double, _ metric: TrendMetric) -> String {
         switch metric {
-        case .rain: return String(format: units.inches ? "%.2f in" : "%.1f mm", value)
+        case .rain: return PrecipitationDisplay.amount(value, inches: units.inches, converted: true)
         case .probability: return "\(Int(value.rounded()))%"
         case .wind: return "\(Int(value.rounded())) \(units.windUnit)"
         case .temperature: return "\(Int(value.rounded()))°"
@@ -72,10 +74,11 @@ struct TrendSection: View {
     }
     private func nearest(_ points: [Point]) -> Point? {
         guard let selection else { return nil }
-        return points.min { abs($0.time.timeIntervalSince(selection)) < abs($1.time.timeIntervalSince(selection)) }
+        return points.min { abs($0.time.timeIntervalSince(selection)) < abs($1.time.timeIntervalSince(selection)) }.flatMap { abs($0.time.timeIntervalSince(selection)) <= 1800 ? $0 : nil }
     }
     private func readout(_ points: [Point], _ metric: TrendMetric, _ zone: TimeZone) -> String {
         if let point = nearest(points) { return "\(units.hour(point.time, zone: zone)) · \(format(point.value, metric))" }
+        if selection != nil { return "No data at selected time" }
         guard let peak = points.max(by: { $0.value < $1.value }) else { return "No data" }
         if metric == .rain && peak.value <= 0 { return "None expected" }
         return "\(metric == .temperature ? "High" : "Peak") \(format(peak.value, metric)) · \(units.hour(peak.time, zone: zone))"
@@ -172,8 +175,8 @@ enum HourlyMetric: String, CaseIterable, Identifiable {
         switch self {
         case .temperature: return "Temp"
         case .feels: return "Feels like"
-        case .chance: return "Chance"
-        case .rain: return "Precip"
+        case .chance: return "Precipitation chance"
+        case .rain: return "Precipitation amount"
         case .wind: return "Wind"
         case .gust: return "Gusts"
         case .humidity: return "Humidity"
@@ -213,7 +216,7 @@ enum HourlyMetric: String, CaseIterable, Identifiable {
         switch self {
         case .temperature, .feels, .dewPoint: return units.temperature(value)
         case .chance, .humidity, .clouds: return units.percent(value)
-        case .rain: return value == 0 ? "0" : units.rain(value)
+        case .rain: return units.rain(value)
         case .wind, .gust: return units.wind(value)
         case .uv: return String(format: "%.0f", value)
         case .pressure: return units.pressure(value)
@@ -287,7 +290,11 @@ struct HourlySection: View {
         let newDay = previous.map { !calendar.isDate($0.time, inSameDayAs: hour.time) } ?? false
         let changed = previous.map { WeatherCode.kind($0.code) != WeatherCode.kind(hour.code) } ?? true
         let value = metric.value(hour)
-        let fraction = value.map { high > low ? ($0 - low) / (high - low) : 0.5 } ?? 0
+        let fraction = value.map {
+            if metric == .rain { return $0 / max(high, units.inches ? 0.254 : 0.1) }
+            if metric == .chance { return $0 / 100 }
+            return high > low ? ($0 - low) / (high - low) : 0.5
+        } ?? 0
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 UnevenRoundedRectangle(topLeadingRadius: index == 0 ? 4 : 0, bottomLeadingRadius: last ? 4 : 0, bottomTrailingRadius: last ? 4 : 0, topTrailingRadius: index == 0 ? 4 : 0)
@@ -313,5 +320,113 @@ struct HourlySection: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(index == 0 ? "Now" : units.hour(hour.time, zone: zone)), \(WeatherCode.text(hour.code)), \(metric.title) \(value == nil ? "unavailable" : metric.text(hour, units))")
+    }
+}
+
+
+/// The past section is explicitly model history, not station observations.
+struct MetricDetails: View {
+    let model: WeatherModel
+    let metric: HourlyMetric
+    @Environment(\.units) private var units
+    @Environment(\.dismiss) private var dismiss
+    @State private var pastHours = 12
+    @State private var selected: Date?
+
+    var body: some View {
+        let now = Date()
+        let history = model.historicalModel
+        let historical = history?.hours(relativeTo: now, history: Double(pastHours) * 3600, allowPartial: true).filter { $0.time < now } ?? []
+        let future = model.hours.filter { $0.time >= now && $0.time < now.addingTimeInterval(12 * 3600) }
+        let all = historical + future
+        let selection = selected.flatMap { instant in all.min(by: { abs($0.time.timeIntervalSince(instant)) < abs($1.time.timeIntervalSince(instant)) }) }
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Picker("History period", selection: $pastHours) {
+                        Text("Past 12h").tag(12)
+                        Text("Past 24h").tag(24)
+                    }.pickerStyle(.segmented)
+                    Text("Past model estimates · Next 12 hours").font(.subheadline.weight(.semibold))
+                    if let selection, let selected, abs(selection.time.timeIntervalSince(selected)) <= 1800 {
+                        Text("\(units.clock(selection.time, zone: model.zone)) · \(metric.text(selection, units)) · \(selection.time < now ? "Past model" : "Forecast")")
+                            .font(.footnote).monospacedDigit()
+                    } else if selected != nil {
+                        Text("No data at selected time").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Chart {
+                        marks(historical, label: "Past model")
+                        marks(future, label: "Forecast")
+                        RuleMark(x: .value("Now", now)).foregroundStyle(.secondary).annotation(position: .top) { Text("Now").font(.caption2) }
+                    }
+                    .chartForegroundStyleScale(["Past model": Color.secondary, "Forecast": metric.tint])
+                    .chartXScale(domain: now.addingTimeInterval(-Double(pastHours) * 3600)...now.addingTimeInterval(12 * 3600))
+                    .chartXAxis {
+                        AxisMarks(values: .automatic(desiredCount: 5)) { value in
+                            AxisGridLine()
+                            AxisValueLabel { if let date = value.as(Date.self) { Text(units.hour(date, zone: model.zone)).font(.caption2) } }
+                        }
+                    }
+                    .chartXSelection(value: $selected)
+                    .frame(height: 200)
+                    SourceNote(text: "Vertical scale: \(scaleLabel).")
+                    SourceNote(text: historical.contains { metric.value($0) != nil } ? "Past: Open-Meteo model estimates, not measured observations. Gaps mean unavailable." : "No past data for this metric here.")
+                    SourceNote(text: future.contains { metric.value($0) != nil } ? "Future: \(model.providerStatus)." : "No forecast data for this metric in the next 12 hours.")
+                }.padding(20)
+            }
+            .navigationTitle(metric.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .task(id: model.place.id) { await model.loadMetricHistory() }
+    }
+
+    private var scaleLabel: String {
+        switch metric {
+        case .temperature, .feels, .dewPoint: units.celsius ? "°C" : "°F"
+        case .chance, .humidity, .clouds: "%"
+        case .wind, .gust: units.windUnit
+        case .rain: units.inches ? "in, liquid equivalent" : "mm, liquid equivalent"
+        case .pressure: units.celsius ? "hPa" : "inHg"
+        case .uv: "UV index"
+        }
+    }
+
+    private func chartValue(_ hour: Hour) -> Double? {
+        guard let value = metric.value(hour) else { return nil }
+        switch metric {
+        case .temperature, .feels, .dewPoint: return units.temperatureValue(value)
+        case .wind, .gust: return units.windValue(value)
+        case .rain: return units.inches ? value / 25.4 : value
+        case .pressure: return units.celsius ? value : value * 0.0295299830714
+        default: return value
+        }
+    }
+
+    @ChartContentBuilder private func marks(_ hours: [Hour], label: String) -> some ChartContent {
+        ForEach(hourRuns(hours), id: \.id) { run in
+            ForEach(run.hours) { hour in
+                if let value = chartValue(hour) {
+                    LineMark(x: .value("Hour", hour.time), y: .value(metric.title, value), series: .value("Run", "\(label)-\(run.id.timeIntervalSince1970)"))
+                        .foregroundStyle(by: .value("Period", label))
+                    PointMark(x: .value("Hour", hour.time), y: .value(metric.title, value))
+                        .foregroundStyle(by: .value("Period", label)).symbolSize(13)
+                }
+            }
+        }
+    }
+
+    private struct Run: Identifiable { let id: Date; var hours: [Hour] }
+    private func hourRuns(_ hours: [Hour]) -> [Run] {
+        var groups: [Run] = []
+        var previous: Date?
+        for hour in hours {
+            guard chartValue(hour) != nil else { previous = nil; continue }
+            if let previous, hour.time.timeIntervalSince(previous) <= 4500, !groups.isEmpty {
+                groups[groups.count - 1].hours.append(hour)
+            } else { groups.append(Run(id: hour.time, hours: [hour])) }
+            previous = hour.time
+        }
+        return groups
     }
 }

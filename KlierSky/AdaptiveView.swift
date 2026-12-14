@@ -92,3 +92,119 @@ struct AccuracyPanel: View {
         }
     }
 }
+
+struct BlendDetails: View {
+    let model: WeatherModel
+    @Environment(\.units) private var units
+    @Environment(\.dismiss) private var dismiss
+    @State private var index = 0.0
+    @State private var metric = BlendMetric.temperature
+
+    var body: some View {
+        let hours = Array(model.hours.prefix(12))
+        let hour = hours.isEmpty ? nil : hours[min(Int(index), hours.count - 1)]
+        let coverage = AdaptiveEngine.coverage(AdaptiveStore.shared.archive.samples, placeID: model.place.id)
+        NavigationStack {
+            Form {
+                Section("Next 12 hours") {
+                    Picker("Metric", selection: $metric) {
+                        ForEach(BlendMetric.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    if let hour {
+                        LabeledContent(units.clock(hour.time, zone: model.zone), value: metric.text(metric.value(hour), units) + " · Blend")
+                        if hours.count > 1 {
+                            Slider(value: $index, in: 0...Double(hours.count - 1), step: 1)
+                                .accessibilityLabel("Forecast hour")
+                                .accessibilityValue(units.clock(hour.time, zone: model.zone))
+                        }
+                    } else { Text("No hourly blend is available.").foregroundStyle(.secondary) }
+                }
+                Section {
+                    if let hour, let issued = model.blendIssuedAt {
+                        let bucket = Blend.bucket(hour.time.timeIntervalSince(issued))
+                        if model.blendWeightTables.indices.contains(bucket) {
+                            let weights = model.blendWeightTables[bucket]
+                            let contributing = model.blendInputs.compactMap { series -> Contribution? in
+                                guard model.forecast?.blend?.members.contains(where: { $0.source == series.source }) == true,
+                                      let weight = weights[series.source], weight > 0,
+                                      let sample = series.hours[hour.time], let value = metric.value(sample), value.isFinite else { return nil }
+                                return Contribution(name: series.source, value: value, weight: weight)
+                            }.sorted { $0.weight > $1.weight }
+                            let total = contributing.reduce(0) { $0 + $1.weight }
+                            ForEach(contributing) { sample in
+                                LabeledContent(sample.name, value: "\(metric.text(sample.value, units)) · \(Int((100 * sample.weight / total).rounded()))%")
+                            }
+                            if contributing.isEmpty { Text("No providers supplied this metric for this hour.").foregroundStyle(.secondary) }
+                        }
+                    } else {
+                        Text("Individual inputs aren’t stored with the saved blend. Refresh to see them.").foregroundStyle(.secondary)
+                    }
+                } header: { Text("Contributors to this value") } footer: {
+                    Text("Shares are for the selected hour and metric. Sources with no value don’t count.")
+                }
+                Section {
+                    DisclosureGroup("Temperature scorecard · \(model.place.name)") {
+                        let station = AdaptiveStore.shared.station(for: model.place)
+                        if let station { Text("Compared to station \(station.id), \(String(format: "%.1f", station.distanceKM)) km away.").font(.caption).foregroundStyle(.secondary) }
+                        if coverage.isEmpty { Text("No station-verified samples on this device yet.").foregroundStyle(.secondary) }
+                        ForEach(0..<4) { bucket in
+                            let rows = coverage.filter { $0.bucket == bucket }
+                            if !rows.isEmpty {
+                                Text(AdaptiveEngine.bucketNames[bucket] + " ahead").font(.subheadline.weight(.semibold))
+                                ForEach(rows, id: \.provider) { row in
+                                    let scale = units.celsius ? 5.0 / 9 : 1
+                                    let miss = String(format: "%.1f", row.mae * scale)
+                                    let bias = String(format: "%.1f", abs(row.bias) * scale)
+                                    let unit = units.celsius ? "°C" : "°F"
+                                    Text("\(row.provider) · \(row.count) hours · average miss \(miss)\(unit) · \(bias)\(unit) \(row.bias >= 0 ? "warm" : "cool")")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        Text("Rain, snow and gusts aren’t scored yet. These are source scores at a station, not a claim that the blend wins.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Forecast blend")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .onChange(of: model.updated) { index = 0 }
+    }
+
+    private struct Contribution: Identifiable {
+        let name: String
+        let value: Double
+        let weight: Double
+        var id: String { name }
+    }
+
+    private enum BlendMetric: String, CaseIterable {
+        case temperature = "Temperature", chance = "Precipitation chance", amount = "Precipitation amount", gust = "Gusts"
+        func value(_ hour: Hour) -> Double? {
+            switch self {
+            case .temperature: hour.temperature
+            case .chance: hour.chance
+            case .amount: hour.rain
+            case .gust: hour.gust
+            }
+        }
+        func value(_ hour: SeriesHour) -> Double? {
+            switch self {
+            case .temperature: hour.temperature
+            case .chance: hour.chance
+            case .amount: hour.rain
+            case .gust: hour.gust
+            }
+        }
+        func text(_ value: Double?, _ units: Units) -> String {
+            switch self {
+            case .temperature: units.temperature(value)
+            case .chance: units.percent(value)
+            case .amount: units.rain(value)
+            case .gust: units.wind(value)
+            }
+        }
+    }
+}

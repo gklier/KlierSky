@@ -1,12 +1,14 @@
 import SwiftUI
 
 struct ContentView: View {
-    @State private var model = WeatherModel()
+    let model: WeatherModel
+    @State private var metric: HourlyMetric?
     @State private var sheet: Sheet?
     @State private var radar = false
     @State private var mapStatus = ""
     @State private var scrollTarget: String?
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("appearance") private var appearance = "system"
     @AppStorage("celsius") private var celsius = false
     @AppStorage("rainInches") private var rainInches = false
     @AppStorage("clock24") private var clock24 = false
@@ -16,7 +18,7 @@ struct ContentView: View {
     @AppStorage("showComparison") private var showComparison = false
     @ScaledMetric(relativeTo: .largeTitle) private var temperatureSize: CGFloat = 72
     @ScaledMetric(relativeTo: .largeTitle) private var symbolSize: CGFloat = 42
-    enum Sheet: String, Identifiable { case search, settings, alerts, adaptive, owner, lab; var id: String { rawValue } }
+    enum Sheet: String, Identifiable { case search, settings, alerts, adaptive, owner, lab, blend; var id: String { rawValue } }
     private var units: Units { Units(celsius: celsius, inches: rainInches, clock24: clock24) }
 
     var body: some View {
@@ -30,7 +32,7 @@ struct ContentView: View {
                         TrendSection(model: model).id("trend")
                         HourlySection(model: model).id("hourly")
                         if showDaily { DailyForecastSection(forecast: forecast).id("daily") }
-                        if showDetails { WeatherStatistics(forecast: forecast, air: model.air, alerts: model.alerts) { sheet = .alerts }.id("details") }
+                        if showDetails { WeatherStatistics(forecast: forecast, air: model.air, alerts: model.alerts, showAlerts: { sheet = .alerts }, showMetric: { metric = $0 }).id("details") }
                         if showComparison { ProviderComparison(forecasts: [forecast] + model.alternatives) }
                     } else if !model.hasSelectedLocation {
                         welcome
@@ -58,7 +60,7 @@ struct ContentView: View {
         .tint(Sky.accent)
         .task {
             debugLaunch()
-            await model.start()
+            model.startOnce()
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(30)) } catch { return }
                 if scenePhase == .active, !model.loading, Date().timeIntervalSince(model.updated ?? .distantPast) >= refreshInterval { await model.refresh() }
@@ -67,13 +69,16 @@ struct ContentView: View {
         .onChange(of: scenePhase) { if scenePhase == .background { BackgroundCollection.schedule() } }
         .onChange(of: scenePhase) { if scenePhase == .active, !model.loading, Date().timeIntervalSince(model.updated ?? .distantPast) > refreshInterval { Task { await model.refresh() } } }
         .fullScreenCover(isPresented: $radar) { RadarScreen(model: model).environment(\.units, units) }
+        .sheet(item: $metric) { MetricDetails(model: model, metric: $0).environment(\.units, units) }
         .sheet(item: $sheet) { item in
             Group {
                 switch item {
                 case .search: LocationSearch(usingCurrent: model.usingCurrentLocation, useCurrent: { model.useLocation() }) { model.select($0) }
                 case .settings: SettingsView(model: model)
+                    .preferredColorScheme(appearance == "light" ? .light : appearance == "dark" ? .dark : nil)
                 case .alerts: AlertListView(feed: model.alerts, placeName: model.place.name, zone: model.zone)
                 // Reached from Settings in normal use; direct entry exists for development screenshots.
+                case .blend: BlendDetails(model: model)
                 case .adaptive: NavigationStack { AccuracyPanel(model: model) }
                 case .owner: NavigationStack { OwnerAdminView(model: model) }
                 case .lab: NavigationStack { WeatherLabView(model: model) }
@@ -121,7 +126,11 @@ struct ContentView: View {
         return VStack(spacing: 4) {
             HStack(alignment: .center, spacing: 12) {
                 WeatherSymbol(code: f.current.weather_code, day: f.current.is_day != 0).font(.system(size: symbolSize)).accessibilityHidden(true)
-                Text(units.temperature(f.current.temperature_2m)).font(.system(size: temperatureSize, weight: .medium)).monospacedDigit().tracking(-2).minimumScaleFactor(0.6).lineLimit(1)
+                Button { metric = .temperature } label: {
+                    Text(units.temperature(f.current.temperature_2m)).font(.system(size: temperatureSize, weight: .medium))
+                        .monospacedDigit().tracking(-2).minimumScaleFactor(0.6).lineLimit(1)
+                }.buttonStyle(.plain).accessibilityLabel("Temperature \(units.temperature(f.current.temperature_2m))")
+                    .accessibilityHint("Opens hourly detail")
             }
             Text(f.current.summary.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? WeatherCode.text(f.current.weather_code)).font(.title3.weight(.semibold))
             Text(["Feels \(units.temperature(f.current.apparent_temperature))", today?.high.map { "High \(units.temperature($0))" }, today?.low.map { "Low \(units.temperature($0))" }].compactMap { $0 }.joined(separator: "  ·  "))
@@ -130,23 +139,33 @@ struct ContentView: View {
                 HStack(spacing: 18) { facts(f, hour) }
                 VStack(spacing: 6) { facts(f, hour) }
             }.padding(.top, 10)
-            Text((f.blend != nil ? f.sourceLine : "\(f.source ?? "Open-Meteo") model estimate") + (model.updated.map { " · updated \(units.clock($0, zone: .current))" } ?? ""))
-                .font(.caption2).foregroundStyle(.secondary).padding(.top, 6)
+            let update = model.updated.map { " · updated \(units.clock($0, zone: .current))" } ?? ""
+            if f.blend != nil {
+                Button { sheet = .blend } label: {
+                    Label(f.sourceLine + update, systemImage: "line.3.horizontal.decrease.circle")
+                        .font(.caption2).foregroundStyle(Sky.accent).padding(.top, 6)
+                }.buttonStyle(.plain).accessibilityHint("Shows the hourly blend and local accuracy")
+            } else {
+                Text("\(f.source ?? "Open-Meteo") model estimate" + update)
+                    .font(.caption2).foregroundStyle(.secondary).padding(.top, 6)
+            }
         }
         .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
     @ViewBuilder private func facts(_ f: Forecast, _ hour: Hour?) -> some View {
-        if showWind { fact("wind", "\(units.wind(f.current.wind_speed_10m)) \((f.current.wind_direction_10m ?? hour?.windDirection).map { Units.compass($0) } ?? "")", "Wind") }
-        if let humidity = f.current.relative_humidity_2m ?? hour?.humidity { fact("humidity.fill", units.percent(humidity), "Humidity") }
-        if let dew = f.current.dew_point_2m ?? hour?.dewPoint { fact("drop.degreesign", units.temperature(dew), "Dew point") }
-        if let uv = hour?.uv { fact("sun.max", "UV \(Int(uv.rounded()))", "UV index") }
+        if showWind { fact("wind", "\(units.wind(f.current.wind_speed_10m)) \((f.current.wind_direction_10m ?? hour?.windDirection).map { Units.compass($0) } ?? "")", "Wind", .wind) }
+        if showWind, let gust = f.current.wind_gusts_10m ?? hour?.gust { fact("wind", "\(units.wind(gust)) gusts", "Gusts", .gust) }
+        if let humidity = f.current.relative_humidity_2m ?? hour?.humidity { fact("humidity.fill", units.percent(humidity), "Humidity", .humidity) }
+        if let dew = f.current.dew_point_2m ?? hour?.dewPoint { fact("drop.degreesign", units.temperature(dew), "Dew point", .dewPoint) }
+        if let uv = hour?.uv { fact("sun.max", "UV \(Int(uv.rounded()))", "UV index", .uv) }
     }
-    private func fact(_ symbol: String, _ value: String, _ name: String) -> some View {
-        HStack(spacing: 5) {
+    private func fact(_ symbol: String, _ value: String, _ name: String, _ item: HourlyMetric) -> some View {
+        Button { metric = item } label: { HStack(spacing: 5) {
             Image(systemName: symbol).foregroundStyle(.secondary).accessibilityHidden(true)
             Text(value).monospacedDigit()
-        }.font(.footnote.weight(.medium)).accessibilityElement(children: .ignore).accessibilityLabel("\(name) \(value)")
+        }.font(.footnote.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle()) }.buttonStyle(.plain)
+             .accessibilityLabel("\(name) \(value)").accessibilityHint("Opens hourly detail")
     }
 
     // MARK: Notices and alerts

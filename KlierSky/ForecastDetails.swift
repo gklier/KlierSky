@@ -159,6 +159,7 @@ struct WeatherStatistics: View {
     let air: AirQuality?
     let alerts: AlertFeed
     let showAlerts: () -> Void
+    let showMetric: (HourlyMetric) -> Void
     @Environment(\.units) private var units
     @AppStorage("showHumidity") private var humidity = true
     @AppStorage("showPressure") private var pressure = true
@@ -172,17 +173,17 @@ struct WeatherStatistics: View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader("Right now")
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: 3), alignment: .leading, spacing: 16) {
-                Stat(name: "Wind", value: units.wind(forecast.current.wind_speed_10m), symbol: "wind")
-                Stat(name: "Gusts", value: units.wind(forecast.current.wind_gusts_10m ?? hour?.gust), symbol: "wind")
+                detail(.wind, name: "Wind", value: units.wind(forecast.current.wind_speed_10m), symbol: "wind")
+                detail(.gust, name: "Gusts", value: units.wind(forecast.current.wind_gusts_10m ?? hour?.gust), symbol: "wind")
                 Stat(name: "Direction", value: direction.map { "\(Units.compass($0)) \(Int($0.rounded()))°" } ?? "—", symbol: "location.north")
                 if humidity {
-                    Stat(name: "Humidity", value: units.percent(forecast.current.relative_humidity_2m ?? hour?.humidity), symbol: "humidity")
-                    Stat(name: "Dew point", value: units.temperature(forecast.current.dew_point_2m ?? hour?.dewPoint), symbol: "drop.degreesign")
+                    detail(.humidity, name: "Humidity", value: units.percent(forecast.current.relative_humidity_2m ?? hour?.humidity), symbol: "humidity")
+                    detail(.dewPoint, name: "Dew point", value: units.temperature(forecast.current.dew_point_2m ?? hour?.dewPoint), symbol: "drop.degreesign")
                 }
-                Stat(name: "Cloud cover", value: units.percent(forecast.current.cloud_cover ?? hour?.clouds), symbol: "cloud")
-                if pressure { Stat(name: "Pressure", value: units.pressure(forecast.current.pressure_msl ?? hour?.pressure), symbol: "barometer") }
+                detail(.clouds, name: "Cloud cover", value: units.percent(forecast.current.cloud_cover ?? hour?.clouds), symbol: "cloud")
+                if pressure { detail(.pressure, name: "Pressure", value: units.pressure(forecast.current.pressure_msl ?? hour?.pressure), symbol: "barometer") }
                 if visibility { Stat(name: "Visibility", value: units.distance(forecast.current.visibility ?? hour?.visibility), symbol: "eye") }
-                Stat(name: "UV index", value: hour?.uv.map { String(format: "%.0f", $0) } ?? "—", symbol: "sun.max")
+                detail(.uv, name: "UV index", value: hour?.uv.map { String(format: "%.0f", $0) } ?? "—", symbol: "sun.max")
                 if sun, let today {
                     Stat(name: "Sunrise", value: sunTime(today.sunrise, today.sunriseLocal, zone), symbol: "sunrise")
                     Stat(name: "Sunset", value: sunTime(today.sunset, today.sunsetLocal, zone), symbol: "sunset")
@@ -200,6 +201,11 @@ struct WeatherStatistics: View {
             }.buttonStyle(.plain)
             SourceNote(text: "Model estimates · \(forecast.sourceLine). Hourly values fill in where the provider sends no current value. — means unavailable.")
         }
+    }
+    private func detail(_ metric: HourlyMetric, name: String, value: String, symbol: String) -> some View {
+        Button { showMetric(metric) } label: {
+            Stat(name: name, value: value, symbol: symbol).frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityHint("Opens hourly detail")
     }
     private var alertSymbol: String { alerts.coverage == .outside ? "minus.circle" : alerts.isStale() ? "questionmark.circle" : alerts.current().isEmpty ? "checkmark.shield" : "exclamationmark.triangle.fill" }
     private var alertTint: Color { alerts.coverage == .outside || alerts.isStale() ? .secondary : alerts.current().isEmpty ? Sky.wind : Sky.caution }

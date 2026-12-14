@@ -33,7 +33,7 @@ struct Units: Equatable {
     var clock24 = false
     func temperatureValue(_ f: Double) -> Double { celsius ? (f - 32) * 5 / 9 : f }
     func temperature(_ f: Double?) -> String { guard let f, f.isFinite else { return "—" }; return "\(Int(temperatureValue(f).rounded()))°" }
-    func rain(_ mm: Double?) -> String { guard let mm, mm.isFinite else { return "—" }; return String(format: inches ? "%.2f in" : "%.1f mm", inches ? mm / 25.4 : mm) }
+    func rain(_ mm: Double?) -> String { guard let mm, mm.isFinite else { return "—" }; return PrecipitationDisplay.amount(mm, inches: inches) }
     func windValue(_ mph: Double) -> Double { celsius ? mph * 1.609344 : mph }
     var windUnit: String { celsius ? "km/h" : "mph" }
     func wind(_ mph: Double?) -> String { guard let mph, mph.isFinite else { return "—" }; return "\(Int(windValue(mph).rounded())) \(windUnit)" }
@@ -66,8 +66,9 @@ struct WeatherSymbol: View {
         case .clear: image.foregroundStyle(day ? Sky.warm : Sky.moon, Sky.moon)
         case .mostlyClear, .partlyCloudy: image.foregroundStyle(Sky.cloud, day ? Sky.warm : Sky.moon)
         case .overcast, .fog: image.foregroundStyle(Sky.cloud, Sky.cloud.opacity(0.55))
-        case .drizzle, .rain, .heavyRain, .showers: image.foregroundStyle(Sky.cloud, Sky.rain)
-        case .sleet, .snow, .snowShowers: image.foregroundStyle(Sky.cloud, Sky.snow)
+        case .drizzle, .rain, .heavyRain, .showers: image.foregroundStyle(Sky.rain, Sky.rain)
+        case .sleet: image.foregroundStyle(Sky.cloud, Sky.snow)
+        case .snow, .snowShowers: image.foregroundStyle(Sky.snow)
         case .thunder: image.foregroundStyle(Sky.cloud, Sky.bolt, Sky.rain)
         case .unknown: image.foregroundStyle(Color.secondary, Color.secondary)
         }

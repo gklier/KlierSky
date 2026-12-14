@@ -8,6 +8,10 @@ import SwiftUI
     var usingCurrentLocation = false
     var forecast: Forecast?
     var alternatives: [Forecast] = []
+    var historicalModel: Forecast?
+    private(set) var blendInputs: [SourceSeries] = []
+    private(set) var blendWeightTables: [[String: Double]] = []
+    private(set) var blendIssuedAt: Date?
     var frames: [WeatherFrame] = []
     var error: String?
     var radarError: String?
@@ -41,14 +45,21 @@ import SwiftUI
     }
     var zone: TimeZone { forecast?.forecastTimeZone ?? .current }
     var isStale: Bool { updated.map { Date().timeIntervalSince($0) > 1800 } ?? false }
-    func start() async {
+    @ObservationIgnored private var started = false
+    func startOnce() {
+        guard !started else { return }
+        started = true
+        Task { await start() }
+    }
+    private func start() async {
         if (UserDefaults.standard.string(forKey: "locationMode") ?? "current") == "current" { useLocation() }
         else if hasSelectedLocation { await refresh() }
     }
     private func show(_ place: Place) {
         self.place = place; hasSelectedLocation = true; awaitingLocation = false
         if let cache = CachedForecast.load(place) { forecast = cache.forecast; updated = cache.fetchedAt } else { forecast = nil; updated = nil }
-        frames = []; air = nil; modelFrames = []; modelFramesError = nil; alternatives = []
+        frames = []; air = nil; modelFrames = []; modelFramesError = nil; alternatives = []; historicalModel = nil
+        blendInputs = []; blendWeightTables = []; blendIssuedAt = nil
         alerts = AlertCache.load(place) ?? AlertFeed(placeID: place.id)
     }
     func select(_ place: Place) {
@@ -77,6 +88,7 @@ import SwiftUI
         if let data = try? JSONEncoder().encode(location) { UserDefaults.standard.set(data, forKey: "selectedPlace") }
         if forecast == nil, let cache = CachedForecast.load(location) { forecast = cache.forecast; updated = cache.fetchedAt }
         loading = true
+        defer { if requestID == id { loading = false } }
         error = nil; radarError = nil; licensedError = nil; nowcast = nil; licensedFrames = []
         Diagnostics.shared.add("refresh", "Weather refresh started")
         // Access is automatic: a new install enrolls itself for read-only service access.
@@ -92,7 +104,7 @@ import SwiftUI
         async let alertResult = AlertService.check(location, previous: alerts)
         async let airResult = AlertService.air(location)
         let (weather, radar, foreca) = await (weatherResult, radarResult, forecaResult)
-        guard requestID == id else { return }
+        guard requestID == id, !Task.isCancelled else { return }
         var available: [Forecast] = []
         if case .success(var value) = weather { value.source = "Open-Meteo"; available.append(value); Diagnostics.shared.add("provider", "Open-Meteo forecast received") }
         else { Diagnostics.shared.add("provider", "Open-Meteo request failed") }
@@ -102,7 +114,9 @@ import SwiftUI
         case .failure(let failure)?:
             Diagnostics.shared.add("provider", "Foreca request failed; checking fallback")
             if let http = failure as? HTTPFailure, let token { GatewayAccess.shared.rejected(http, token: token) }
-            forecaProblem = Self.explain(failure)
+            if !(failure is CancellationError), (failure as? URLError)?.code != .cancelled {
+                forecaProblem = Self.explain(failure)
+            }
         case nil: break
         }
         let preferred = UserDefaults.standard.string(forKey: "preferredProvider") ?? "Foreca"
@@ -120,39 +134,47 @@ import SwiftUI
         case .failure: radarError = "Radar refresh failed."; Diagnostics.shared.add("radar", "Observed radar request failed")
         }
         let (alertFeed, airValue) = await (alertResult, airResult)
-        guard requestID == id else { return }
+        guard requestID == id, !Task.isCancelled else { return }
         alerts = alertFeed; AlertCache.save(alertFeed)
         if let airValue { air = airValue }
         // The free sources were not on hand yet: join them now and show the fuller blend.
         if blending, warm == nil {
             let extras = await extraResult
-            guard requestID == id else { return }
+            guard requestID == id, !Task.isCancelled else { return }
             if !extras.isEmpty, present(available, extras: extras, blending: true, preferred: preferred, connected: token != nil, location: location), available.isEmpty { error = nil }
         }
         if let token, UserDefaults.standard.bool(forKey: "forecaMapsEnabled") {
             do {
                 let value = try await Gateway.frames(location, token: token)
-                guard requestID == id else { return }; licensedFrames = value
+                guard requestID == id, !Task.isCancelled else { return }; licensedFrames = value
                 Diagnostics.shared.add("maps", "Licensed map manifest received")
             } catch { licensedError = "Foreca maps are not available. Map access is licensed separately from point forecasts."; Diagnostics.shared.add("maps", "Licensed map request failed") }
         } else if !manifestEndpoint.isEmpty {
             do {
                 guard let url = URL(string: manifestEndpoint), url.scheme == "https" else { throw URLError(.badURL) }
                 let value = try await LicensedRadarProvider(endpoint: url).frames()
-                guard requestID == id else { return }; licensedFrames = value
+                guard requestID == id, !Task.isCancelled else { return }; licensedFrames = value
             } catch { licensedError = "Custom map connection failed." }
         }
         if let token, forecast?.source == "Foreca" || forecast?.blend?.members.contains(where: { $0.source == "Foreca" }) == true, UserDefaults.standard.object(forKey: "forecaNowcastEnabled") as? Bool ?? true {
             do {
                 let value = try await Gateway.nowcast(location, token: token)
-                guard requestID == id else { return }; nowcast = value
+                guard requestID == id, !Task.isCancelled else { return }; nowcast = value
                 Diagnostics.shared.add("nowcast", value.isTrueMinute ? "Minute-resolution forecast received" : "Coarser-resolution forecast received")
             } catch { Diagnostics.shared.add("nowcast", "Nowcast not available for this account or location") }
         }
-        guard requestID == id else { return }
+        guard requestID == id, !Task.isCancelled else { return }
         loading = false
         Diagnostics.shared.add("refresh", "Weather refresh finished")
         if UserDefaults.standard.bool(forKey: "verifyStations") { await AdaptiveStore.shared.collectIfDue(location) }
+    }
+    func loadMetricHistory() async {
+        guard historicalModel == nil, hasSelectedLocation else { return }
+        let location = place
+        // Keep past-day data out of the live blend and all Daily rows.
+        guard let value = try? await Forecast.load(location, days: 2, pastDays: 2),
+              !Task.isCancelled, place.id == location.id else { return }
+        historicalModel = value
     }
     /// Free sources fetched within the last half hour for this place. The models behind them update hourly at most.
     private func cachedFree(_ place: Place) -> [SourceSeries]? {
@@ -173,8 +195,12 @@ import SwiftUI
         if blending, series.count >= 2 {
             let names = series.map(\.source)
             let tables = (0...3).map { AdaptiveStore.shared.blendWeights(sources: names, place: location, bucket: $0) }
-            if let blended = Blend.combine(series, weights: { tables[$0].weights }, measured: tables[0].measured), let valid = try? blended.validated(), let info = valid.blend {
-                forecast = valid; updated = Date(); alternatives = available
+            let issued = Date()
+            if let blended = Blend.combine(series, weights: { tables[$0].weights }, measured: tables[0].measured, now: issued), let valid = try? blended.validated(), let info = valid.blend {
+                forecast = valid; updated = issued; alternatives = available
+                var seen = Set<String>()
+                blendInputs = series.filter { seen.insert($0.source).inserted && !$0.hours.isEmpty }
+                blendWeightTables = tables.map(\.weights); blendIssuedAt = issued
                 providerStatus = "Blend · \(info.members.count) sources"
                 CachedForecast(place: location, forecast: valid, fetchedAt: updated!).save()
                 AdaptiveStore.shared.capture(series, at: location)
@@ -184,6 +210,7 @@ import SwiftUI
         providerStatus = choice.status
         guard var chosen = available.first(where: { $0.source == choice.source }) else { return false }
         if chosen.source == "Foreca", chosen.timezone == nil, let metadata = available.first(where: { $0.source == "Open-Meteo" }) { chosen.timezone = metadata.timezone; chosen.utc_offset_seconds = metadata.utc_offset_seconds }
+        blendInputs = []; blendWeightTables = []; blendIssuedAt = nil
         forecast = chosen; updated = Date(); alternatives = available.filter { $0.source != chosen.source }
         if blending { providerStatus += " · only source reached" }
         CachedForecast(place: location, forecast: chosen, fetchedAt: updated!).save()
@@ -203,6 +230,10 @@ import SwiftUI
         catch { modelFrames = []; modelFramesError = "The model futurecast source could not be reached. Nothing is shown rather than old or invented frames."; Diagnostics.shared.add("maps", "HRRR model listing failed") }
     }
     private static func explain(_ failure: Error) -> String {
+        if let url = failure as? URLError, url.code == .cannotParseResponse {
+            return "Foreca replied with an incomplete forecast."
+        }
+        if failure is DecodingError { return "Foreca replied with forecast data KlierSky could not read." }
         guard let http = failure as? HTTPFailure else { return "The Foreca service could not be reached." }
         switch (http.status, http.code) {
         case (401, "device_revoked"): return "This iPhone's access to the Foreca service was removed."
