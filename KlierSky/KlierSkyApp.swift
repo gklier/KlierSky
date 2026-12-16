@@ -1,7 +1,8 @@
 import SwiftUI
 import MapLibre
-@main struct KlierSkyApp: App {
+@main @MainActor struct KlierSkyApp: App {
     @AppStorage("appearance") private var appearance = "system"
+    @State private var model: WeatherModel
     init() {
         // The service address is discovered from the build configuration (KLIERSKY_GATEWAY_URL), never typed by family
         // members and never a credential. A newer build's address replaces an older built-in one automatically.
@@ -16,9 +17,10 @@ import MapLibre
             defaults.removeObject(forKey: "accessRetryAfter")   // a new address is worth trying straight away
         }
         if GatewayAddress.isUsable(builtIn) { defaults.set(builtIn, forKey: "gatewayBuiltIn") }
+        _model = State(initialValue: WeatherModel())
     }
     var body: some Scene {
-        WindowGroup { ContentView().background(AppearanceBridge(appearance: appearance).frame(width: 0, height: 0)) }
+        WindowGroup { ContentView(model: model).background(AppearanceBridge(appearance: appearance).frame(width: 0, height: 0)) }
             .backgroundTask(.appRefresh(BackgroundCollection.identifier)) { await BackgroundCollection.run() }
     }
 }

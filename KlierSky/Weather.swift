@@ -107,11 +107,14 @@ struct Forecast: Codable {
     let current: Current
     let hourly: Hourly
     var hours: [Hour] { hours(relativeTo: Date()) }
-    func hours(relativeTo now: Date) -> [Hour] {
+    func hours(relativeTo now: Date, history: TimeInterval = 3600, allowPartial: Bool = false) -> [Hour] {
         hourly.time.indices.compactMap { i in
-            guard hourly.temperature_2m.indices.contains(i), hourly.precipitation.indices.contains(i), hourly.precipitation_probability.indices.contains(i), let t = hourly.temperature_2m[i], let rain = hourly.precipitation[i], let chance = hourly.precipitation_probability[i] else { return nil }
+            let t = Optional(hourly.temperature_2m).at(i) ?? .nan
+            let rain = Optional(hourly.precipitation).at(i) ?? .nan
+            let chance = Optional(hourly.precipitation_probability).at(i) ?? .nan
+            guard allowPartial || (t.isFinite && rain.isFinite && chance.isFinite) else { return nil }
             return Hour(time: Date(timeIntervalSince1970: hourly.time[i]), temperature: t, rain: rain, chance: chance, code: hourly.weather_code.flatMap { $0.indices.contains(i) ? $0[i] : nil }, daylight: hourly.is_day.flatMap { $0.indices.contains(i) ? $0[i] : nil } != 0, source: source ?? "Open-Meteo", humidity: hourly.relative_humidity_2m.at(i), dewPoint: hourly.dew_point_2m.at(i), wind: hourly.wind_speed_10m.at(i), gust: hourly.wind_gusts_10m.at(i), windDirection: hourly.wind_direction_10m.at(i), pressure: hourly.pressure_msl.at(i), clouds: hourly.cloud_cover.at(i), visibility: hourly.visibility.at(i), uv: hourly.uv_index.at(i), feels: hourly.apparent_temperature.at(i))
-        }.filter { $0.time > now.addingTimeInterval(-3600) }.prefix(168).map { $0 }
+        }.filter { $0.time > now.addingTimeInterval(-history) }.prefix(168).map { $0 }
     }
     func validated(now: Date = Date()) throws -> Forecast {
         let count = hourly.time.count
@@ -122,12 +125,12 @@ struct Forecast: Codable {
               hours(relativeTo: now).allSatisfy({ $0.temperature.isFinite && $0.rain.isFinite && $0.chance.isFinite && $0.rain >= 0 && (0...100).contains($0.chance) }) else { throw URLError(.cannotParseResponse) }
         return self
     }
-    static func load(_ place: Place, days: Int = 14, detailed: Bool = true, timeout: TimeInterval = 20) async throws -> Forecast {
+    static func load(_ place: Place, days: Int = 14, detailed: Bool = true, timeout: TimeInterval = 20, pastDays: Int = 0) async throws -> Forecast {
         var components = URLComponents(string: "https://api.open-meteo.com/v1/forecast")!
         let current = "temperature_2m,apparent_temperature,weather_code,wind_speed_10m,is_day" + (detailed ? ",relative_humidity_2m,wind_gusts_10m,wind_direction_10m,pressure_msl,cloud_cover" : "")
         let hourly = "temperature_2m,precipitation_probability,precipitation,weather_code,is_day" + (detailed ? ",apparent_temperature,relative_humidity_2m,dew_point_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m,pressure_msl,cloud_cover,visibility,uv_index" : "")
         let daily = "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max" + (detailed ? ",apparent_temperature_max,apparent_temperature_min,sunrise,sunset,daylight_duration,uv_index_max,wind_speed_10m_max,wind_gusts_10m_max" : "")
-        components.queryItems = ["latitude":String(place.latitude), "longitude":String(place.longitude), "current":current, "hourly":hourly, "daily":daily, "temperature_unit":"fahrenheit", "wind_speed_unit":"mph", "timeformat":"unixtime", "timezone":"auto", "forecast_days":String(min(14,max(2,days)))].map { URLQueryItem(name:$0.key,value:$0.value) }
+        components.queryItems = ["latitude":String(place.latitude), "longitude":String(place.longitude), "current":current, "hourly":hourly, "daily":daily, "temperature_unit":"fahrenheit", "wind_speed_unit":"mph", "timeformat":"unixtime", "timezone":"auto", "forecast_days":String(min(14,max(2,days))), "past_days": String(pastDays)].map { URLQueryItem(name:$0.key,value:$0.value) }
         let value: Forecast = try await Network.get(components.url!, timeout: timeout)
         return try value.validated()
     }
@@ -137,6 +140,17 @@ struct Hour: Codable, Identifiable { var id: Date { time }; let time: Date; var 
     var wind: Double? = nil; var gust: Double? = nil; var windDirection: Double? = nil
     var pressure: Double? = nil; var clouds: Double? = nil; var visibility: Double? = nil; var uv: Double? = nil
     var feels: Double? = nil
+}
+
+enum PrecipitationDisplay {
+    static func amount(_ value: Double, inches: Bool, converted: Bool = false) -> String {
+        let amount = inches && !converted ? value / 25.4 : value
+        let threshold = inches ? 0.01 : 0.1
+        let unit = inches ? "in" : "mm"
+        if amount == 0 { return "0 \(unit)" }
+        if amount > 0, amount < threshold { return inches ? "<0.01 in" : "<0.1 mm" }
+        return String(format: inches ? "%.2f in" : "%.1f mm", amount)
+    }
 }
 
 /// Which forecast is shown and how it is labelled. Pure, so provider switching is covered by the portable checks.
@@ -286,7 +300,7 @@ enum WeatherCode {
         case .rain, .showers: return "cloud.rain.fill"
         case .heavyRain: return "cloud.heavyrain.fill"
         case .sleet: return "cloud.sleet.fill"
-        case .snow, .snowShowers: return "cloud.snow.fill"
+        case .snow, .snowShowers: return "snowflake"
         case .thunder: return "cloud.bolt.rain.fill"
         case .unknown: return "questionmark.circle"
         }
@@ -336,8 +350,15 @@ enum Outlook {
         if let start = window.dropFirst().first(where: { wet($0) || $0.chance >= 50 }) {
             return "\(WeatherCode.precipitationWord(start.code)) \(start.chance >= 50 ? "likely" : "possible") around \(label(start.time)) (\(Int(start.chance.rounded()))%)."
         }
-        if let maybe = window.dropFirst().first(where: { $0.chance >= 30 }) {
+        if let maybe = window.first(where: { $0.chance >= 30 }) {
             return "Chance of \(WeatherCode.precipitationWord(maybe.code).lowercased()) around \(label(maybe.time)) (\(Int(maybe.chance.rounded()))%)."
+        }
+        if let trace = window.first(where: { $0.rain > 0 }) {
+            switch WeatherCode.kind(trace.code) {
+            case .snow, .snowShowers: return "A trace of snow is possible around \(label(trace.time))."
+            case .sleet: return "A trace of wintry mix is possible around \(label(trace.time))."
+            default: return "A trace of precipitation is possible around \(label(trace.time))."
+            }
         }
         return "No precipitation expected in \(span)."
     }

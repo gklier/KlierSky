@@ -127,6 +127,14 @@ import Foundation
         func label(_ date: Date) -> String { "H\(Int(date.timeIntervalSince(t0) / 3600))" }
         let dry = (0..<12).map { hour($0, base: t0) }
         precondition(Outlook.sentence(dry, label: label) == "No precipitation expected in the next 12 hours.")
+        var trace = dry
+        trace[4] = hour(4, rain: 0.04, chance: 10, code: 73, base: t0)
+        precondition(Outlook.sentence(trace, label: label) == "A trace of snow is possible around H4.")
+        trace[4] = hour(4, rain: 0.04, chance: 10, code: 61, base: t0)
+        precondition(Outlook.sentence(trace, label: label) == "A trace of precipitation is possible around H4.")
+        var chanceNow = dry
+        chanceNow[0] = hour(0, rain: 0, chance: 60, code: 73, base: t0)
+        precondition(Outlook.sentence(chanceNow, label: label) == "Chance of snow around H0 (60%).")
         precondition(Outlook.sentence(Array(dry.prefix(5)), label: label) == nil, "too few hours: say nothing")
         precondition(Outlook.sentence(Array(dry.prefix(8)), label: label) == "No precipitation expected in the hours shown.", "never claims 12 hours it does not have")
         var later = dry; later[4] = hour(4, rain: 0.6, chance: 70, code: 61, base: t0)
