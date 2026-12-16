@@ -45,7 +45,6 @@ struct LocationSearch: View {
                 }
                 Section {
                     Text(message).font(.caption).foregroundStyle(.secondary)
-                    Link("Location search by Open-Meteo / GeoNames", destination: URL(string: "https://open-meteo.com/en/docs/geocoding-api")!).font(.caption)
                 }
             }.navigationTitle("Locations").navigationBarTitleDisplayMode(.inline)
                 .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "City name")
@@ -59,11 +58,16 @@ struct LocationSearch: View {
                     guard query.count > 1 else { results = []; return }
                     do {
                         try await Task.sleep(for: .milliseconds(400))
-                        var c = URLComponents(string: "https://geocoding-api.open-meteo.com/v1/search")!
-                        c.queryItems = [URLQueryItem(name: "name", value: query), URLQueryItem(name: "count", value: "10"), URLQueryItem(name: "language", value: "en")]
-                        let response: Response = try await Network.get(c.url!)
+                        let request = MKLocalSearch.Request()
+                        request.naturalLanguageQuery = query
+                        request.resultTypes = .address
+                        let response = try await MKLocalSearch(request: request).start()
                         try Task.checkCancellation()
-                        results = (response.results ?? []).map { Place(name: [$0.name, $0.admin1, $0.country].compactMap { $0 }.joined(separator: ", "), latitude: $0.latitude, longitude: $0.longitude) }
+                        results = response.mapItems.prefix(10).compactMap { item in
+                            guard let name = item.name else { return nil }
+                            let coordinate = item.placemark.coordinate
+                            return Place(name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
+                        }
                         message = results.isEmpty ? "No matching cities." : "Select a city to load its forecast."
                     } catch is CancellationError { } catch { if !Task.isCancelled { message = "Search is unavailable right now. Check the connection and try again." } }
                 }

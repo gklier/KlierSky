@@ -17,3 +17,5 @@ swiftc -parse-as-library -module-cache-path "$check_dir/cache" "$project_dir/Kli
 swiftc -parse-as-library -module-cache-path "$check_dir/cache" "$project_dir/KlierSky/Weather.swift" "$project_dir/KlierSky/RainNotificationCore.swift" "$project_dir/Tests/NotificationChecks.swift" -o "$check_dir/notification-checks"
 "$check_dir/notification-checks"
 python3 -m unittest discover -s "$project_dir/Gateway" -p "test_*.py"
+swiftc -parse-as-library -module-cache-path "$check_dir/cache" "$project_dir/KlierSky/Weather.swift" "$project_dir/Tests/PublicProviderChecks.swift" -o "$check_dir/public-provider-checks"
+"$check_dir/public-provider-checks"

@@ -4,8 +4,6 @@ struct ContentView: View {
     let model: WeatherModel
     @State private var metric: HourlyMetric?
     @State private var sheet: Sheet?
-    @State private var radar = false
-    @State private var mapStatus = ""
     @State private var scrollTarget: String?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -29,19 +27,18 @@ struct ContentView: View {
                         conditions(forecast)
                         notices
                         TrendSection(model: model).id("trend")
-                        if model.hasSelectedLocation { mapPreview }
                         HourlySection(model: model).id("hourly")
-                        if showDaily { DailyForecastSection(forecast: forecast).id("daily") }
+                        if showDaily {
+                            if forecast.days.isEmpty { Text("Daily outlook needs a full day of forecast hours.").font(.caption).foregroundStyle(.secondary) }
+                            else { DailyForecastSection(forecast: forecast).id("daily") }
+                        }
                         if showDetails { WeatherStatistics(forecast: forecast, air: model.air, alerts: model.alerts, showAlerts: { sheet = .alerts }, showMetric: { metric = $0 }).id("details") }
-                        PersonalStationCard(model: model)
-                        Button { sheet = .history } label: { Label("History", systemImage: "clock.arrow.circlepath") }
-                            .font(.subheadline).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
                         if showComparison { ProviderComparison(forecasts: [forecast] + model.alternatives) }
                     } else if !model.hasSelectedLocation {
                         welcome
                     } else {
                         notices
-                        if model.loading { LoadingPlaceholder() } else { mapPreview }
+                        if model.loading { LoadingPlaceholder() }
                     }
                     footer
                 }
@@ -71,26 +68,25 @@ struct ContentView: View {
         }
         .onChange(of: scenePhase) { if scenePhase == .background { BackgroundCollection.schedule() } }
         .onChange(of: scenePhase) { if scenePhase == .active, !model.loading, Date().timeIntervalSince(model.updated ?? .distantPast) > refreshInterval { Task { await model.refresh() } } }
-        .fullScreenCover(isPresented: $radar) { RadarScreen(model: model).environment(\.units, units) }
         .sheet(item: $metric) { MetricDetails(model: model, metric: $0).environment(\.units, units) }
         .sheet(item: $sheet) { item in
             Group {
                 switch item {
                 case .search: LocationSearch(usingCurrent: model.usingCurrentLocation, useCurrent: { model.useLocation() }) { model.select($0) }
                 case .settings: SettingsView(model: model)
-                case .history: NavigationStack { if let forecast = model.forecast { WeatherHistoryView(place: model.place, forecast: forecast) } }.presentationDragIndicator(.visible)
+                case .history: EmptyView()
                 case .detailForecast: NavigationStack { DetailForecastView(model: model) }.presentationDragIndicator(.visible)
                 case .alerts: AlertListView(feed: model.alerts, placeName: model.place.name, zone: model.zone)
                 // Reached from Settings in normal use; direct entry exists for development screenshots.
                 case .blend: BlendDetails(model: model)
-                case .adaptive: NavigationStack { AccuracyPanel(model: model) }
-                case .owner: NavigationStack { OwnerAdminView(model: model) }
-                case .lab: NavigationStack { WeatherLabView(model: model) }
+                case .adaptive: EmptyView()
+                case .owner: EmptyView()
+                case .lab: EmptyView()
                 }
             }.environment(\.units, units).tint(Sky.accent)
         }
         .onOpenURL { url in
-            guard url.scheme == "kliersky", url.host == "weather", let c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+            guard url.scheme == "kliersky-public", url.host == "weather", let c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
             let values = Dictionary(c.queryItems?.compactMap { item in item.value.map { (item.name, $0) } } ?? [], uniquingKeysWith: { _, newer in newer })
             if values["current"] == "1" { model.useLocation() }
             else if let lat = values["lat"].flatMap(Double.init), let lon = values["lon"].flatMap(Double.init), lat.isFinite, lon.isFinite, (-90...90).contains(lat), (-180...180).contains(lon) { model.select(Place(name: String((values["name"] ?? "Widget location").prefix(120)), latitude: lat, longitude: lon)) }
@@ -110,7 +106,7 @@ struct ContentView: View {
             Button { sheet = .search } label: {
                 HStack(spacing: 6) {
                     if model.usingCurrentLocation { Image(systemName: "location.fill").font(.caption2).foregroundStyle(Sky.accent).accessibilityLabel("Current location") }
-                    Text(model.hasSelectedLocation ? model.place.name : "KlierSky").font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(model.hasSelectedLocation ? model.place.name : "KlierSky Public").font(.subheadline.weight(.semibold)).lineLimit(1)
                     if model.loading { ProgressView().controlSize(.mini) }
                 }
                 .padding(.horizontal, 16).frame(minHeight: 44).contentShape(Capsule())
@@ -125,7 +121,11 @@ struct ContentView: View {
     // MARK: Current conditions
 
     private func conditions(_ f: Forecast) -> some View {
-        let today = f.days.first
+        let dayKey = DateFormatter()
+        dayKey.locale = Locale(identifier: "en_US_POSIX")
+        dayKey.timeZone = f.forecastTimeZone
+        dayKey.dateFormat = "yyyy-MM-dd"
+        let today = f.days.first { $0.dateKey == dayKey.string(from: .now) }
         let hour = model.hours.first
         return VStack(spacing: 4) {
             HStack(alignment: .center, spacing: 12) {
@@ -137,7 +137,7 @@ struct ContentView: View {
                     .accessibilityHint("Opens hourly detail")
             }
             Text(f.current.summary.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? WeatherCode.text(f.current.weather_code)).font(.title3.weight(.semibold))
-            Text(["Feels \(units.temperature(f.current.apparent_temperature))", today?.high.map { "High \(units.temperature($0))" }, today?.low.map { "Low \(units.temperature($0))" }].compactMap { $0 }.joined(separator: "  ·  "))
+            Text([hour?.feels.map { "Feels \(units.temperature($0))" }, today?.high.map { "High \(units.temperature($0))" }, today?.low.map { "Low \(units.temperature($0))" }].compactMap { $0 }.joined(separator: "  ·  "))
                 .font(.subheadline).foregroundStyle(.secondary)
             facts(f, hour).padding(.top, 4).frame(maxWidth: 350)
             let update = model.updated.map { " · updated \(units.clock($0, zone: .current))" } ?? ""
@@ -211,34 +211,6 @@ struct ContentView: View {
         }
     }
 
-    // MARK: Map
-
-    private var mapPreview: some View {
-        ZStack(alignment: .bottom) {
-            RadarMap(place: model.place, frames: Array(model.frames.suffix(1)), engine: nil, status: $mapStatus)
-                .id(model.place.id).allowsHitTesting(false).accessibilityHidden(true)
-            HStack(alignment: .bottom) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Radar").font(.caption.weight(.semibold))
-                    Group {
-                        if let frame = model.frames.last { Text("Observed \(units.clock(frame.validTime, zone: model.zone))") }
-                        else { Text(model.radarError == nil ? (model.loading ? "Loading observations…" : "No radar frames") : "Radar unavailable") }
-                    }.font(.caption2).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 12).padding(.vertical, 7).glass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                Spacer()
-                Image(systemName: "arrow.up.left.and.arrow.down.right").font(.footnote.weight(.semibold)).frame(width: 36, height: 36).glass(in: Circle())
-            }.padding(10)
-        }
-        .frame(height: 190)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Sky.hairline, lineWidth: 0.5))
-        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .onTapGesture { radar = true }
-        .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
-        .accessibilityLabel("Radar map. " + (model.frames.last.map { "Latest observation \(units.clock($0.validTime, zone: model.zone))." } ?? "No radar frames.") + " Opens the interactive map.")
-    }
-
     // MARK: Empty and footer
 
     private var welcome: some View {
@@ -262,34 +234,19 @@ struct ContentView: View {
     }
     private var footer: some View {
         VStack(spacing: 6) {
-            if model.forecast != nil, model.zone.secondsFromGMT() != TimeZone.current.secondsFromGMT() {
-                Text("Forecast times are local to \(model.place.name) (\(model.zone.abbreviation() ?? model.zone.identifier)).").font(.caption2).foregroundStyle(.secondary)
-            }
-            if let blend = model.forecast?.blend {
-                // Every member of the blend is credited, with its share of the near-term weight.
-                Text("Weighted blend: \(blend.shares)").foregroundStyle(.secondary).multilineTextAlignment(.center)
-                HStack(spacing: 10) {
-                    if blend.members.contains(where: { $0.source == "Foreca" }) { Link("Foreca", destination: URL(string: "https://www.foreca.com/")!) }
-                    Link("Open-Meteo · CC BY 4.0", destination: URL(string: "https://open-meteo.com/")!)
-                    if blend.members.contains(where: { $0.source == METNorway.name }) { Link("MET Norway · CC BY 4.0", destination: URL(string: "https://api.met.no/doc/License")!) }
-                    if blend.members.contains(where: { $0.source == NWSHourly.name }) { Link("NWS", destination: URL(string: "https://www.weather.gov/")!) }
+            if model.forecast != nil {
+                Link("U.S. National Weather Service", destination: URL(string: "https://www.weather.gov/")!)
+                if model.forecast?.source == BrightSkyMOSMIX.name || model.forecast?.blend?.members.contains(where: { $0.source == BrightSkyMOSMIX.name }) == true {
+                    Link("Contains modified DWD MOSMIX data · via Bright Sky", destination: URL(string: "https://brightsky.dev/")!)
                 }
-                Link("Radar by RainViewer", destination: URL(string: "https://www.rainviewer.com/")!)
-            } else {
-                HStack(spacing: 6) {
-                    if model.forecast?.source == "Foreca" { Link("Forecast by Foreca", destination: URL(string: "https://www.foreca.com/")!) }
-                    else { Link("Forecast by Open-Meteo", destination: URL(string: "https://open-meteo.com/")!) }
-                    Text("·").foregroundStyle(.secondary)
-                    Link("Radar by RainViewer", destination: URL(string: "https://www.rainviewer.com/")!)
+                if model.forecast?.source == METNorway.name || model.forecast?.blend?.members.contains(where: { $0.source == METNorway.name }) == true {
+                    Link("MET Norway · CC BY 4.0", destination: URL(string: "https://api.met.no/doc/License")!)
                 }
-                if model.alternatives.contains(where: { $0.source == "Open-Meteo" }) { Link("Comparison data: Open-Meteo · CC BY 4.0", destination: URL(string: "https://open-meteo.com/")!) }
+                if let endpoint = Bundle.main.object(forInfoDictionaryKey: "KlierSkyModelEndpoint") as? String, !endpoint.isEmpty {
+                    Link("Model data attribution", destination: URL(string: "https://open-meteo.com/en/docs")!)
+                }
             }
-            HStack(spacing: 10) {
-                Link("© OpenStreetMap", destination: URL(string: "https://www.openstreetmap.org/copyright")!)
-                Link("OpenMapTiles", destination: URL(string: "https://openmaptiles.org/")!)
-                Link("OpenFreeMap", destination: URL(string: "https://openfreemap.org/")!)
-            }
-        }.font(.caption2).frame(maxWidth: .infinity).padding(.top, 4)
+        }.font(.caption2).frame(maxWidth: .infinity)
     }
 
     /// Launch arguments used only to capture real screens during development.
@@ -301,7 +258,6 @@ struct ContentView: View {
             let parts = text.split(separator: ",", maxSplits: 2).map(String.init)
             if parts.count == 3, let lat = Double(parts[0]), let lon = Double(parts[1]) { model.select(Place(name: parts[2], latitude: lat, longitude: lon)) }
         }
-        if arguments.contains("--radar") { radar = true }
         if let name = value("--sheet"), let item = Sheet(rawValue: name) { sheet = item }
         if let target = value("--scroll") { Task { try? await Task.sleep(for: .seconds(4)); scrollTarget = target } }
 #endif

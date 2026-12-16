@@ -3,9 +3,11 @@
 <plist version="1.0"><dict>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
 <key>UISupportedInterfaceOrientations~ipad</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
-<key>KlierSkyGatewayURL</key><string>$(KLIERSKY_GATEWAY_URL)</string>
-<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.klier.KlierSky</string><key>CFBundleURLSchemes</key><array><string>kliersky</string></array></dict></array>
+<key>CFBundleDisplayName</key><string>KlierSky Public</string>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.klier.KlierSkyPublic</string><key>CFBundleURLSchemes</key><array><string>kliersky-public</string></array></dict></array>
 <key>ITSAppUsesNonExemptEncryption</key><false/>
 <key>UIBackgroundModes</key><array><string>fetch</string></array>
-<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>KlierSky.collect</string></array>
+<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>KlierSkyPublic.collect</string></array>
+<key>KlierSkyMETProxyURL</key><string>$(KLIERSKY_MET_PROXY_URL)</string>
+<key>KlierSkyModelEndpoint</key><string>$(KLIERSKY_MODEL_ENDPOINT)</string>
 </dict></plist>

@@ -321,7 +321,7 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = KlierSky/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = KlierSky;
+				INFOPLIST_KEY_CFBundleDisplayName = "KlierSky Public";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "KlierSky uses your approximate location to request local forecasts when you choose Use my current location.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -331,7 +331,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.5.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.klier.KlierSky;
+				PRODUCT_BUNDLE_IDENTIFIER = com.klier.KlierSkyPublic;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -349,7 +349,7 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = KlierSkyWidgets/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = KlierSky;
+				INFOPLIST_KEY_CFBundleDisplayName = "KlierSky Public";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -357,7 +357,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.5.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.klier.KlierSky.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = com.klier.KlierSkyPublic.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -376,7 +376,7 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = KlierSky/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = KlierSky;
+				INFOPLIST_KEY_CFBundleDisplayName = "KlierSky Public";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "KlierSky uses your approximate location to request local forecasts when you choose Use my current location.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -386,7 +386,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.5.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.klier.KlierSky;
+				PRODUCT_BUNDLE_IDENTIFIER = com.klier.KlierSkyPublic;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -412,7 +412,7 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = KlierSkyWidgets/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = KlierSky;
+				INFOPLIST_KEY_CFBundleDisplayName = "KlierSky Public";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -420,7 +420,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.5.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.klier.KlierSky.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = com.klier.KlierSkyPublic.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;

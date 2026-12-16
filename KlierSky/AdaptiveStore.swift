@@ -162,7 +162,7 @@ import BackgroundTasks
 /// Optional background evidence collection. iOS decides if and when this runs;
 /// it is best effort and never a guarantee of continuous coverage.
 enum BackgroundCollection {
-    static let identifier = "KlierSky.collect"
+    static let identifier = "KlierSkyPublic.collect"
     private static var collecting: Bool { UserDefaults.standard.bool(forKey: "backgroundCollection") && UserDefaults.standard.bool(forKey: "verifyStations") }
     private static var notifying: Bool { UserDefaults.standard.bool(forKey: "rainNotifications") }
     private static var wanted: Bool { collecting || notifying }
@@ -177,32 +177,11 @@ enum BackgroundCollection {
     @MainActor static func run() async {
         schedule()
         guard wanted, let place = UserDefaults.standard.data(forKey: "selectedPlace").flatMap({ try? JSONDecoder().decode(Place.self, from: $0) }) else { return }
-        let token = GatewayAccess.shared.bearer     // existing access only; never enrolls from the background
-        async let open = capture { try await Forecast.load(place, timeout: 12) }
-        async let foreca: Result<Forecast, Error>? = token != nil ? await capture { try await Gateway.forecast(place, token: token!) } : nil
-        var series: [SourceSeries] = []
-        var forecasts: [Forecast] = []
-        if case .success(var value) = await open { value.source = "Open-Meteo"; series.append(SourceSeries(value)); forecasts.append(value) }
-        if case .success(var value)? = await foreca { value.source = "Foreca"; series.append(SourceSeries(value)); forecasts.append(value) }
-        if (UserDefaults.standard.string(forKey: "forecastMode") ?? "blend") == "blend" { series += await FreeSources.load(place) }
+        let series = await FreeSources.load(place)
+        let weights = Blend.startingWeights(series.map(\.source))
         guard !Task.isCancelled else { return }
-        if collecting {
-            AdaptiveStore.shared.capture(series, at: place)
-            await AdaptiveStore.shared.collectIfDue(place)
+        if let forecast = Blend.combine(series, weights: { _ in weights }) {
+            await RainNotifications.shared.update(forecast: forecast, hours: forecast.hours, place: place, fetchedAt: Date())
         }
-        if notifying {
-            let blending = (UserDefaults.standard.string(forKey: "forecastMode") ?? "blend") == "blend"
-            let preferred = UserDefaults.standard.string(forKey: "preferredProvider") ?? "Foreca"
-            let base = forecasts.first(where: { $0.source == preferred }) ?? forecasts.first
-            if let base {
-                let names = series.map(\.source)
-                let tables = (0...3).map { AdaptiveStore.shared.blendWeights(sources: names, place: place, bucket: $0) }
-                let result = blending ? Blend.combine(series, weights: { tables[$0].weights }, measured: tables[0].measured) ?? base : base
-                let selected = UserDefaults.standard.data(forKey: "selectedPlace").flatMap { try? JSONDecoder().decode(Place.self, from: $0) }
-                guard selected?.id == place.id, !Task.isCancelled else { return }
-                await RainNotifications.shared.update(forecast: result, hours: result.hours, place: place, fetchedAt: Date())
-            }
-        }
-        Diagnostics.shared.add("accuracy", "Background collection ran")
     }
 }

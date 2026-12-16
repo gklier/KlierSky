@@ -30,7 +30,7 @@ enum AppFiles {
     }
 }
 enum SecureStore {
-    private static let service = "com.klier.KlierSky.gateway"
+    private static let service = "com.klier.KlierSkyPublic.gateway"
     /// "access" is the owner's administrative token (owner's phone only). "device-access" is this install's own read-only record.
     static func read(account: String = "access") -> String {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
@@ -66,7 +66,7 @@ struct CachedForecast: Codable {
 }
 enum Gateway {
     static func url(_ path: String, place: Place? = nil) throws -> URL {
-        let raw = UserDefaults.standard.string(forKey: "gatewayURL") ?? ""
+        let raw = "" // Private service is disabled in this edition.
         guard var c = URLComponents(string: raw), c.scheme == "https", c.host != nil, c.user == nil, c.password == nil, c.query == nil, c.fragment == nil else { throw URLError(.badURL) }
         c.path = c.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         c.path = "/" + (c.path.isEmpty ? "" : c.path + "/") + path

@@ -52,7 +52,7 @@ struct LicensedRadarProvider: RadarProvider {
     }
 }
 enum Network {
-    static let userAgent = "KlierSky/0.4 personal testing"
+    static let userAgent = "KlierSkyPublic/0.5 (https://github.com/gklier/KlierSky/issues)"
     static func get<T: Decodable>(_ url: URL, bearer: String? = nil, timeout: TimeInterval = 20, accept: String? = nil) async throws -> T {
         var request = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: timeout)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
@@ -106,23 +106,24 @@ struct Forecast: Codable {
     var blend: BlendInfo? = nil
     let current: Current
     let hourly: Hourly
-    var hours: [Hour] { hours(relativeTo: Date()) }
+    var hours: [Hour] { hours(relativeTo: Date(), allowPartial: true) }
     func hours(relativeTo now: Date, history: TimeInterval = 3600, allowPartial: Bool = false) -> [Hour] {
         hourly.time.indices.compactMap { i in
             let t = Optional(hourly.temperature_2m).at(i) ?? .nan
             let rain = Optional(hourly.precipitation).at(i) ?? .nan
             let chance = Optional(hourly.precipitation_probability).at(i) ?? .nan
-            guard allowPartial || (t.isFinite && rain.isFinite && chance.isFinite) else { return nil }
+            guard t.isFinite, allowPartial || (rain.isFinite && chance.isFinite) else { return nil }
             return Hour(time: Date(timeIntervalSince1970: hourly.time[i]), temperature: t, rain: rain, chance: chance, code: hourly.weather_code.flatMap { $0.indices.contains(i) ? $0[i] : nil }, daylight: hourly.is_day.flatMap { $0.indices.contains(i) ? $0[i] : nil } != 0, source: source ?? "Open-Meteo", humidity: hourly.relative_humidity_2m.at(i), dewPoint: hourly.dew_point_2m.at(i), wind: hourly.wind_speed_10m.at(i), gust: hourly.wind_gusts_10m.at(i), windDirection: hourly.wind_direction_10m.at(i), pressure: hourly.pressure_msl.at(i), clouds: hourly.cloud_cover.at(i), visibility: hourly.visibility.at(i), uv: hourly.uv_index.at(i), feels: hourly.apparent_temperature.at(i))
         }.filter { $0.time > now.addingTimeInterval(-history) }.prefix(168).map { $0 }
     }
-    func validated(now: Date = Date()) throws -> Forecast {
+    func validated(now: Date = Date(), allowPartial: Bool = false) throws -> Forecast {
         let count = hourly.time.count
         guard count > 0, count <= 400, hourly.temperature_2m.count == count, hourly.precipitation.count == count, hourly.precipitation_probability.count == count,
               zip(hourly.time, hourly.time.dropFirst()).allSatisfy({ $0 < $1 }),
               current.temperature_2m.isFinite, current.apparent_temperature.isFinite, current.wind_speed_10m.isFinite,
-              hours(relativeTo: now).count >= 12,
-              hours(relativeTo: now).allSatisfy({ $0.temperature.isFinite && $0.rain.isFinite && $0.chance.isFinite && $0.rain >= 0 && (0...100).contains($0.chance) }) else { throw URLError(.cannotParseResponse) }
+              hours(relativeTo: now, allowPartial: allowPartial).count >= 12,
+              hourly.precipitation.allSatisfy({ $0.map { $0.isFinite && $0 >= 0 } ?? true }),
+              hourly.precipitation_probability.allSatisfy({ $0.map { $0.isFinite && (0...100).contains($0) } ?? true }) else { throw URLError(.cannotParseResponse) }
         return self
     }
     static func load(_ place: Place, days: Int = 14, detailed: Bool = true, timeout: TimeInterval = 20, pastDays: Int = 0) async throws -> Forecast {
@@ -348,10 +349,11 @@ enum Outlook {
             return "\(word) continuing through \(span)."
         }
         if let start = window.dropFirst().first(where: { wet($0) || $0.chance >= 50 }) {
-            return "\(WeatherCode.precipitationWord(start.code)) \(start.chance >= 50 ? "likely" : "possible") around \(label(start.time)) (\(Int(start.chance.rounded()))%)."
+            guard start.chance.isFinite else { return "\(WeatherCode.precipitationWord(start.code)) possible around \(label(start.time))." }
+            return "Precipitation around \(label(start.time)) (\(Int(start.chance.rounded()))%); \(WeatherCode.precipitationWord(start.code).lowercased()) is possible."
         }
         if let maybe = window.first(where: { $0.chance >= 30 }) {
-            return "Chance of \(WeatherCode.precipitationWord(maybe.code).lowercased()) around \(label(maybe.time)) (\(Int(maybe.chance.rounded()))%)."
+            return "Precipitation around \(label(maybe.time)) (\(Int(maybe.chance.rounded()))%); \(WeatherCode.precipitationWord(maybe.code).lowercased()) is possible."
         }
         if let trace = window.first(where: { $0.rain > 0 }) {
             switch WeatherCode.kind(trace.code) {
@@ -360,6 +362,7 @@ enum Outlook {
             default: return "A trace of precipitation is possible around \(label(trace.time))."
             }
         }
+        guard window.allSatisfy({ $0.chance.isFinite || $0.rain.isFinite }) else { return "Precipitation guidance is incomplete for \(span)." }
         return "No precipitation expected in \(span)."
     }
 }
@@ -533,9 +536,38 @@ enum Blend {
         hourly.apparent_temperature = feels; hourly.relative_humidity_2m = humidity; hourly.dew_point_2m = dew; hourly.wind_speed_10m = wind; hourly.wind_gusts_10m = gust
         hourly.wind_direction_10m = direction; hourly.pressure_msl = pressure; hourly.cloud_cover = clouds; hourly.visibility = visibility; hourly.uv_index = uv
         var result = Forecast(timezone: zone?.timezone, utc_offset_seconds: zone?.utcOffset, dailyRows: days, source: active.count > 1 ? name : active[0].source, current: current, hourly: hourly)
-        if active.count > 1 { result.blend = BlendInfo(members: members, dailySources: withDays.map(\.source)) }
+        // Public providers may only supply hourly data. Derive extrema on complete local days,
+        // including 23/25-hour DST days; do not invent precip totals or daily probabilities.
+        let dailySources: [String]
+        if days.isEmpty {
+            let timezone = result.timezone.flatMap(TimeZone.init(identifier:)) ?? TimeZone(secondsFromGMT: 0)!
+            if result.timezone == nil { result.timezone = timezone.identifier }
+            result.dailyRows = completeDayTemperatures(hours: zip(time, temperature).compactMap { stamp, temperature in
+                temperature.map { (Date(timeIntervalSince1970: stamp), $0) }
+            }, zone: timezone, source: result.source ?? name)
+            dailySources = result.dailyRows?.isEmpty == false ? active.map(\.source).sorted() : []
+        } else {
+            dailySources = withDays.map(\.source)
+        }
+        if active.count > 1 { result.blend = BlendInfo(members: members, dailySources: dailySources) }
         return result
     }
+    static func completeDayTemperatures(hours: [(Date, Double)], zone: TimeZone, source: String) -> [DayForecast] {
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = zone
+        let key = DateFormatter(); key.locale = Locale(identifier: "en_US_POSIX"); key.timeZone = zone; key.dateFormat = "yyyy-MM-dd"
+        let days = Dictionary(grouping: hours) { calendar.startOfDay(for: $0.0) }
+        return days.keys.sorted().compactMap { start in
+            guard let next = calendar.date(byAdding: .day, value: 1, to: start) else { return nil }
+            let rows = (days[start] ?? []).sorted { $0.0 < $1.0 }
+            let duration = next.timeIntervalSince(start)
+            guard rows.count == Int(duration / 3600),
+                  rows.enumerated().allSatisfy({ abs($0.element.0.timeIntervalSince(start) - Double($0.offset) * 3600) < 60 }),
+                  let low = rows.map(\.1).min(), let high = rows.map(\.1).max() else { return nil }
+            return DayForecast(dateKey: key.string(from: start), low: low, high: high, source: source,
+                               probabilityLabel: "Daily precipitation probability unavailable")
+        }
+    }
+
 }
 
 // MARK: Free sources that need no key
@@ -600,7 +632,7 @@ enum METNorway {
 /// US National Weather Service hourly forecast (United States only, public domain).
 enum NWSHourly {
     static let name = "NWS"
-    private struct Point: Decodable { struct Properties: Decodable { let forecastHourly: URL }; let properties: Properties }
+    private struct Point: Decodable { struct Properties: Decodable { let forecastHourly: URL; let timeZone: String? }; let properties: Properties }
     private struct Reply: Decodable {
         struct Quantity: Decodable { let value: Double?; let unitCode: String? }
         struct Period: Decodable { let startTime: String; let isDaytime: Bool?; let temperature: Double?; let temperatureUnit: String?; let probabilityOfPrecipitation: Quantity?; let dewpoint: Quantity?; let relativeHumidity: Quantity?; let windSpeed: String?; let windDirection: String?; let shortForecast: String? }
@@ -638,7 +670,9 @@ enum NWSHourly {
     static func load(_ place: Place, timeout: TimeInterval) async throws -> SourceSeries {
         let point: Point = try await Network.get(URL(string: String(format: "https://api.weather.gov/points/%.4f,%.4f", place.latitude, place.longitude))!, timeout: timeout)
         guard point.properties.forecastHourly.scheme == "https", point.properties.forecastHourly.host == "api.weather.gov" else { throw URLError(.badServerResponse) }
-        return try decode(try await Network.data(point.properties.forecastHourly, timeout: timeout))
+        var series = try decode(try await Network.data(point.properties.forecastHourly, timeout: timeout))
+        series.timezone = point.properties.timeZone
+        return series
     }
 }
 
@@ -686,15 +720,96 @@ extension Network {
     }
 }
 
+/// DWD MOSMIX via the no-key Bright Sky API. Station-based guidance, not on-site observations.
+enum BrightSkyMOSMIX {
+    static let name = "DWD MOSMIX"
+    private struct Reply: Decodable {
+        struct Row: Decodable {
+            let timestamp: String; let source_id: Int; let temperature: Double?
+            let wind_speed: Double?; let wind_gust_speed: Double?; let wind_direction: Double?
+            let relative_humidity: Double?; let cloud_cover: Double?; let pressure_msl: Double?
+            let precipitation: Double?; let icon: String?
+        }
+        struct Station: Decodable { let id: Int; let observation_type: String }
+        let weather: [Row]; let sources: [Station]
+    }
+    static func url(_ place: Place, now: Date = Date()) -> URL {
+        var endpoint = URLComponents(string: "https://api.brightsky.dev/weather")!
+        let stamp = DateFormatter(); stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.timeZone = TimeZone(secondsFromGMT: 0); stamp.dateFormat = "yyyy-MM-dd"
+        endpoint.queryItems = [
+            URLQueryItem(name: "lat", value: String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), place.latitude)),
+            URLQueryItem(name: "lon", value: String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), place.longitude)),
+            URLQueryItem(name: "date", value: stamp.string(from: now)),
+            URLQueryItem(name: "last_date", value: stamp.string(from: now.addingTimeInterval(36 * 3600))),
+            URLQueryItem(name: "tz", value: "UTC"), URLQueryItem(name: "max_dist", value: "30000")]
+        return endpoint.url!
+    }
+    static func decode(_ data: Data) throws -> SourceSeries {
+        let reply = try JSONDecoder().decode(Reply.self, from: data)
+        let supported = Set(reply.sources.filter { $0.observation_type.lowercased() == "forecast" }.map(\.id))
+        let parser = ISO8601DateFormatter()
+        let codes = ["clear-day": 0, "clear-night": 0, "partly-cloudy-day": 2, "partly-cloudy-night": 2,
+                     "cloudy": 3, "fog": 45, "rain": 63, "sleet": 69, "snow": 73, "thunderstorm": 95]
+        var series = SourceSeries(source: name)
+        for row in reply.weather where supported.contains(row.source_id) {
+            guard let time = parser.date(from: row.timestamp), let temperature = row.temperature, temperature.isFinite else { continue }
+            // Keep the point temperature and wind. Do not mix precipitation amounts whose window/meaning differ.
+            series.hours[time] = SeriesHour(temperature: temperature * 9 / 5 + 32,
+                humidity: row.relative_humidity, wind: row.wind_speed.map { $0 / 1.609344 },
+                gust: row.wind_gust_speed.map { $0 / 1.609344 }, windDirection: row.wind_direction,
+                pressure: row.pressure_msl, clouds: row.cloud_cover,
+                code: row.icon.flatMap { codes[$0] }, daylight: row.icon.flatMap {
+                    $0.hasSuffix("-day") ? true : $0.hasSuffix("-night") ? false : nil
+                })
+        }
+        return series
+    }
+    static func load(_ place: Place, timeout: TimeInterval) async throws -> SourceSeries {
+        try decode(await Network.data(url(place), timeout: timeout))
+    }
+}
+
 enum FreeSources {
     /// Rough US bounds, so other coordinates are never sent to the US weather service.
     static func mayBeUS(_ place: Place) -> Bool { (17.5...71.6).contains(place.latitude) && (-180.0...(-64.4)).contains(place.longitude) }
-    /// Every keyless source that answers for this place. A source that fails or has no data here is simply absent.
+    private static func configured(_ key: String, _ place: Place, models: Bool = false) -> URL? {
+        guard let raw = Bundle.main.object(forInfoDictionaryKey: key) as? String,
+              var endpoint = URLComponents(string: raw), endpoint.scheme == "https", let host = endpoint.host,
+              !host.isEmpty, endpoint.user == nil, endpoint.password == nil, endpoint.fragment == nil,
+              endpoint.query == nil, !["api.met.no", "api.open-meteo.com", "customer-api.open-meteo.com"].contains(host.lowercased()) else { return nil }
+        endpoint.queryItems = models ? URLComponents(url: OpenMeteoModels.url(place), resolvingAgainstBaseURL: false)?.queryItems : [
+            URLQueryItem(name: "lat", value: String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), place.latitude)),
+            URLQueryItem(name: "lon", value: String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), place.longitude))]
+        return endpoint.url
+    }
+    static func withForecastEstimate(_ raw: SourceSeries, now: Date = Date()) -> SourceSeries {
+        var series = raw
+        if series.current == nil, let entry = series.hours.sorted(by: { $0.key < $1.key }).first(where: { $0.key >= now.addingTimeInterval(-3600) && $0.key <= now.addingTimeInterval(7200) }), let temperature = entry.value.temperature, let wind = entry.value.wind {
+            let h = entry.value
+            var current = Forecast.Current(temperature_2m: temperature, apparent_temperature: h.feels ?? temperature, weather_code: h.code ?? -1, wind_speed_10m: wind, is_day: h.daylight.map { $0 ? 1 : 0 }, summary: nil)
+            current.relative_humidity_2m = h.humidity
+            current.dew_point_2m = h.dewPoint
+            current.wind_direction_10m = h.windDirection
+            series.current = current
+        }
+        return series
+    }
     static func load(_ place: Place, timeout: TimeInterval = 12) async -> [SourceSeries] {
-        async let models: [SourceSeries] = (try? OpenMeteoModels.decode(await Network.data(OpenMeteoModels.url(place), timeout: timeout))) ?? []
-        async let norway: SourceSeries? = try? METNorway.decode(await Network.data(METNorway.url(place), timeout: timeout))
+        async let dwd = try? BrightSkyMOSMIX.load(place, timeout: timeout)
+        async let models = loadModels(place, timeout: timeout)
+        async let norway = loadNorway(place, timeout: timeout)
         async let nws: SourceSeries? = mayBeUS(place) ? try? await NWSHourly.load(place, timeout: timeout) : nil
-        let found = await [nws, norway].compactMap { $0 } + (await models)
-        return found.filter { !$0.hours.isEmpty }
+        let individual = await [nws, norway, dwd].compactMap { $0 }
+        let extra = await models
+        return (individual + extra.filter { model in model.source != "DWD ICON" || !individual.contains { $0.source == BrightSkyMOSMIX.name } }).filter { !$0.hours.isEmpty }.map { withForecastEstimate($0) }
+    }
+    private static func loadModels(_ place: Place, timeout: TimeInterval) async -> [SourceSeries] {
+        guard let url = configured("KlierSkyModelEndpoint", place, models: true) else { return [] }
+        return (try? OpenMeteoModels.decode(await Network.data(url, timeout: timeout))) ?? []
+    }
+    private static func loadNorway(_ place: Place, timeout: TimeInterval) async -> SourceSeries? {
+        guard let url = configured("KlierSkyMETProxyURL", place) else { return nil }
+        return try? METNorway.decode(await Network.data(url, timeout: timeout))
     }
 }

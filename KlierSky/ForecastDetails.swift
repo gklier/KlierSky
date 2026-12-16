@@ -105,7 +105,7 @@ struct DayDetail: View {
                                 Text(hour.chance >= 5 ? "\(Int(hour.chance.rounded()))%" : " ").font(.caption2).foregroundStyle(Sky.rain).monospacedDigit()
                             }
                             .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("\(units.hour(hour.time, zone: zone)), \(WeatherCode.text(hour.code)), \(units.temperature(hour.temperature)), \(Int(hour.chance.rounded())) percent")
+                            .accessibilityLabel("\(units.hour(hour.time, zone: zone)), \(WeatherCode.text(hour.code)), \(units.temperature(hour.temperature)), \(hour.chance.isFinite ? "\(Int(hour.chance.rounded())) percent precipitation chance" : "precipitation chance unavailable")")
                         }
                     }.padding(.horizontal, 20)
                 }.padding(.horizontal, -20)

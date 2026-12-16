@@ -22,15 +22,11 @@ struct WidgetCityQuery: EntityStringQuery {
     func entities(for identifiers: [String]) async throws -> [WidgetCity] { identifiers.compactMap { id in guard let data = Data(base64Encoded: id), let place = try? JSONDecoder().decode(Place.self, from: data) else { return nil }; return WidgetCity(place) } }
     func suggestedEntities() async throws -> [WidgetCity] { (WidgetStorage.favorites().isEmpty ? Place.presets : WidgetStorage.favorites()).map(WidgetCity.init) }
     func entities(matching string: String) async throws -> [WidgetCity] {
-        guard string.count > 1 else { return try await suggestedEntities() }
-        var c = URLComponents(string: "https://geocoding-api.open-meteo.com/v1/search")!
-        c.queryItems = [URLQueryItem(name: "name", value: string), URLQueryItem(name: "count", value: "8")]
-        let result: Search = try await Network.get(c.url!)
-        return (result.results ?? []).map { WidgetCity(Place(name: [$0.name,$0.admin1,$0.country].compactMap { $0 }.joined(separator: ", "), latitude: $0.latitude, longitude: $0.longitude)) }
+        return try await suggestedEntities().filter { string.isEmpty || $0.name.localizedCaseInsensitiveContains(string) }
     }
 }
 struct SkyConfiguration: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource = "KlierSky weather"
+    static var title: LocalizedStringResource = "KlierSky Public weather"
     static var description = IntentDescription("Show current-location weather or search for a city. Widgets fetch free sources by themselves and say whether they show a blend or one source; iOS controls refresh timing.")
     @Parameter(title: "Use current location", default: true) var currentLocation: Bool
     @Parameter(title: "City") var city: WidgetCity?
@@ -101,13 +97,9 @@ struct SkyTimeline: AppIntentTimelineProvider {
         if WidgetStorage.sharedGroup != nil, let cache = WidgetStorage.load(place), Date().timeIntervalSince(cache.fetchedAt) < 1800 { return SkyEntry(date: Date(), place: place, forecast: cache.forecast, fetchedAt: cache.fetchedAt, configuration: configuration, message: nil, remembered: remembered) }
         // The widget fetches the free sources by itself (never the Foreca service, which needs the app's access)
         // and blends whatever answers, using the starting ranking.
-        async let primary: Forecast? = try? await Forecast.load(place, days: 8, detailed: false, timeout: 7)
-        async let others = FreeSources.load(place, timeout: 7)
-        var series: [SourceSeries] = []
-        if var forecast = await primary { forecast.source = "Open-Meteo"; series.append(SourceSeries(forecast)) }
-        series += await others
+        let series = await FreeSources.load(place, timeout: 7)
         let weights = Blend.startingWeights(series.map(\.source))
-        if let forecast = Blend.combine(series, weights: { _ in weights }), (try? forecast.validated()) != nil {
+        if let forecast = Blend.combine(series, weights: { _ in weights }), (try? forecast.validated(allowPartial: true)) != nil {
             let now = Date(); WidgetStorage.save(place: place, forecast: forecast, fetchedAt: now)
             return SkyEntry(date: now, place: place, forecast: forecast, fetchedAt: now, configuration: configuration, message: nil, remembered: remembered)
         }
@@ -130,8 +122,11 @@ struct SkyWidgetView: View {
     private var condition: String { current.map { WeatherCode.text($0.weather_code) } ?? "No data" }
     private var zone: TimeZone { entry.forecast?.forecastTimeZone ?? .current }
     /// Hours from the entry's own time onward, so an old entry never presents a past hour as "now".
-    private var hours: [Hour] { entry.forecast?.hours(relativeTo: entry.date) ?? [] }
-    private var today: DayForecast? { days.first ?? entry.forecast?.days.first }
+    private var hours: [Hour] { entry.forecast?.hours(relativeTo: entry.date, allowPartial: true) ?? [] }
+    private var today: DayForecast? {
+        let key = DateFormatter(); key.locale = Locale(identifier: "en_US_POSIX"); key.timeZone = zone; key.dateFormat = "yyyy-MM-dd"
+        return days.first { $0.dateKey == key.string(from: entry.date) }
+    }
     /// Days from the entry's own date onward.
     private var days: [DayForecast] {
         let key = DateFormatter(); key.locale = Locale(identifier: "en_US_POSIX"); key.timeZone = zone; key.dateFormat = "yyyy-MM-dd"
@@ -148,8 +143,11 @@ struct SkyWidgetView: View {
     /// What the widget is showing: an adaptive blend of several sources, or the one source that answered.
     private var sourceName: String {
         guard let forecast = entry.forecast else { return "" }
-        if let blend = forecast.blend { return "Adaptive · \(blend.members.count) sources" }
-        return forecast.source ?? "Open-Meteo"
+        if let blend = forecast.blend {
+            let usesDWD = blend.members.contains { $0.source == BrightSkyMOSMIX.name }
+            return usesDWD ? "Blend · DWD (modified)" : "Blend · \(blend.members.count) sources"
+        }
+        return forecast.source == BrightSkyMOSMIX.name ? "DWD MOSMIX · Bright Sky" : (forecast.source ?? "Forecast")
     }
     private var sourceSpoken: String { entry.forecast?.blend.map { "Adaptive blend of \($0.names)" } ?? "\(sourceName) forecast" }
     private func hourLabel(_ date: Date) -> String {
@@ -160,8 +158,9 @@ struct SkyWidgetView: View {
     private var rainLine: String {
         guard let first = hours.first else { return "No data" }
         if first.rain >= 0.1 { return "\(WeatherCode.precipitationWord(first.code)) now" }
-        if let next = hours.dropFirst().prefix(11).first(where: { $0.rain >= 0.1 || $0.chance >= 30 }) { return "\(WeatherCode.precipitationWord(next.code)) \(Int(next.chance.rounded()))% at \(hourLabel(next.time))" }
-        return hours.count >= 6 ? "Dry next \(min(12, hours.count)) h" : "\(Int(first.chance.rounded()))% rain"
+        if let next = hours.dropFirst().prefix(11).first(where: { $0.rain >= 0.1 || $0.chance >= 30 }) { return next.chance.isFinite ? "Precip \(Int(next.chance.rounded()))% at \(hourLabel(next.time))" : "Precip possible at \(hourLabel(next.time))" }
+        guard first.chance.isFinite else { return "Precip chance unavailable" }
+        return hours.count >= 6 ? "Dry next \(min(12, hours.count)) h" : "\(Int(first.chance.rounded()))% precip"
     }
     private var stamp: String {
         guard let fetched = entry.fetchedAt else { return "" }
@@ -169,7 +168,7 @@ struct SkyWidgetView: View {
         return (entry.aged ? "Old · " : "") + formatter.string(from: fetched)
     }
     private var deepLink: URL? {
-        var c = URLComponents(); c.scheme = "kliersky"; c.host = "weather"
+        var c = URLComponents(); c.scheme = "kliersky-public"; c.host = "weather"
         if entry.configuration.currentLocation { c.queryItems = [URLQueryItem(name: "current", value: "1")] }
         else if let place = entry.place { c.queryItems = [URLQueryItem(name: "lat", value: String(place.latitude)), URLQueryItem(name: "lon", value: String(place.longitude)), URLQueryItem(name: "name", value: place.name)] }
         return c.url
@@ -359,7 +358,7 @@ struct KlierSkyForecastWidget: Widget {
     let kind = "KlierSkyForecast"
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: kind, intent: SkyConfiguration.self, provider: SkyTimeline()) { SkyWidgetView(entry: $0) }
-            .configurationDisplayName("KlierSky weather")
+            .configurationDisplayName("KlierSky Public weather")
             .description("Current conditions, high and low, next precipitation and the coming hours, for your location or a chosen city.")
             .supportedFamilies([.systemSmall, .systemMedium, .accessoryInline, .accessoryCircular, .accessoryRectangular])
     }
@@ -368,7 +367,7 @@ struct KlierSkyHourlyWidget: Widget {
     let kind = "KlierSkyHourly"
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: kind, intent: SkyConfiguration.self, provider: SkyTimeline()) { SkyWidgetView(entry: $0, style: .hourly) }
-            .configurationDisplayName("KlierSky hourly")
+            .configurationDisplayName("KlierSky Public hourly")
             .description("Current conditions and the coming hours: six hours on the medium size, eight rows with conditions and rain chance on the large size.")
             .supportedFamilies([.systemMedium, .systemLarge])
     }
@@ -377,7 +376,7 @@ struct KlierSkyDailyWidget: Widget {
     let kind = "KlierSkyDaily"
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: kind, intent: SkyConfiguration.self, provider: SkyTimeline()) { SkyWidgetView(entry: $0, style: .daily) }
-            .configurationDisplayName("KlierSky daily")
+            .configurationDisplayName("KlierSky Public daily")
             .description("The coming days with highs, lows and rain chance: five days on the medium size, seven on the large size.")
             .supportedFamilies([.systemMedium, .systemLarge])
     }

@@ -107,7 +107,7 @@ import UserNotifications
         let info = response.notification.request.content.userInfo
         if let lat = info["latitude"] as? Double, let lon = info["longitude"] as? Double, let name = info["placeName"] as? String {
             Task { @MainActor in
-                var url = URLComponents(string: "kliersky://weather")!
+                var url = URLComponents(string: "kliersky-public://weather")!
                 url.queryItems = [URLQueryItem(name: "lat", value: String(lat)), URLQueryItem(name: "lon", value: String(lon)), URLQueryItem(name: "name", value: name)]
                 if let address = url.url { await UIApplication.shared.open(address) }
             }
